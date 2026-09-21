@@ -1,0 +1,273 @@
+import { useEffect, useState } from "react";
+import { supabase } from "./supabase";
+
+type CartItem = {
+  id: number;
+  name: string;
+  price: number;
+  cost: number;
+  quantity: number;
+  unit: "piece" | "kg";
+};
+
+type Sale = {
+  id: number;
+  items: CartItem[];
+  total: number;
+  profit: number;
+  date: string;
+  created_at?: string;
+  type: "cash" | "credit" | "shs";
+  shsAmount?: number;
+  customer?: string;
+};
+
+
+
+export default function Reports() {
+  const [sales, setSales] = useState<Sale[]>([]);
+  const [payments, setPayments] = useState<
+    { phone: string; amount: number; created_at?: string }[]
+  >([]);
+  const [customers, setCustomers] = useState<
+    { phone: number; name: string | null }[]
+  >([]);
+
+  useEffect(() => {
+    const fetchData = async () => {
+      const { data: salesData } = await supabase
+        .from("sales")
+        .select("*")
+        .order("created_at", { ascending: false });
+
+
+      const { data: paymentsData } = await supabase
+        .from("credit_payments2")
+        .select("phone, amount, created_at");
+
+      if (salesData) {
+        setSales(
+          salesData.map((s: any) => ({
+            ...s,
+            items: s.items
+              ? typeof s.items === "string"
+                ? JSON.parse(s.items)
+                : s.items
+              : [],
+            shsAmount: s.shs_amount || 0,
+            created_at: s.created_at,
+          }))
+        );
+      }
+
+
+      if (paymentsData) {
+        setPayments(
+          paymentsData.map((p: any) => ({
+            phone: p.phone,
+            amount: Number(p.amount),
+            created_at: p.created_at,
+          }))
+        );
+      }
+
+      const { data: customersData } = await supabase
+        .from("customers")
+        .select("phone, name");
+
+      if (customersData) {
+        setCustomers(customersData);
+      }
+    };
+
+    fetchData();
+  }, []);
+
+
+  const getBusinessDayBounds = () => {
+    const now = new Date();
+
+    const start = new Date(now);
+    start.setHours(5, 0, 0, 0);
+
+    // if current time is before 5am, business day started yesterday 5am
+    if (now.getHours() < 5) {
+      start.setDate(start.getDate() - 1);
+    }
+
+    const end = new Date(start);
+    end.setDate(end.getDate() + 1);
+
+    return { start, end };
+  };
+
+  const { start: businessStart, end: businessEnd } = getBusinessDayBounds();
+
+  const filteredSales = sales.filter((sale) => {
+    let saleTime: Date | null = null;
+
+    if (sale.created_at) {
+      const d = new Date(sale.created_at);
+      if (!isNaN(d.getTime())) {
+        saleTime = d;
+      }
+    }
+
+    if (!saleTime) return false;
+
+    return saleTime >= businessStart && saleTime < businessEnd;
+  });
+
+  const filteredPayments = payments.filter((p: any) => {
+    if (!p.created_at) return false;
+
+    const d = new Date(p.created_at);
+    if (isNaN(d.getTime())) return false;
+
+    const paymentTime = new Date(d.getTime() + d.getTimezoneOffset() * -60000);
+
+    return paymentTime >= businessStart && paymentTime < businessEnd;
+  });
+
+  const totalCashSales = filteredSales
+    .filter((sale) => sale.type === "cash")
+    .reduce((sum, sale) => sum + sale.total, 0);
+
+  const totalShsSales = filteredSales
+    .filter((sale) => sale.type === "shs")
+    .reduce((sum, sale) => sum + (sale.shsAmount || 0), 0);
+
+  const totalProfit = filteredSales.reduce(
+    (sum, sale) => sum + sale.profit,
+    0
+  );
+
+  // Fixed daily expenses (starts at -20)
+  const fixedExpenses = 20;
+
+  const netProfitAfterExpenses = totalProfit - fixedExpenses;
+
+  const totalSales = filteredSales.reduce(
+    (sum, sale) => sum + sale.total,
+    0
+  );
+
+  const totalCreditPayments = filteredPayments.reduce(
+    (sum, p) => sum + Number(p.amount),
+    0
+  );
+
+  const getCustomerDisplay = (phone?: string) => {
+    if (!phone) return null;
+
+    const match = customers.find(
+      (c) => c.phone.toString() === phone.toString()
+    );
+
+    if (match?.name) {
+      return `${match.name} (${phone})`;
+    }
+
+    return phone;
+  };
+
+  const deleteSale = async (id: number) => {
+    const confirmDelete = window.confirm("Are you sure you want to delete this sale?");
+    if (!confirmDelete) return;
+
+    const { error } = await supabase.from("sales").delete().eq("id", id);
+
+    if (error) {
+      alert("Failed to delete sale");
+      return;
+    }
+
+    // Remove from local state instantly
+    setSales((prev) => prev.filter((s) => s.id !== id));
+  };
+
+  return (
+    <>
+      <h4>Sales & Payments</h4>
+
+      <div style={{ marginBottom: 10 }}>
+        <strong>Total Sales:</strong>{" "}
+        ${totalSales.toFixed(2)}
+        <br />
+        <strong>Total Profit:</strong>{" "}
+        ${totalProfit.toFixed(2)}
+        <br />
+        <strong>Net Profit (After Expenses):</strong>{" "}
+        ${netProfitAfterExpenses.toFixed(2)}
+        <br />
+        <strong>Total Revenue (Cash):</strong>{" "}
+        ${totalCashSales.toFixed(2)}
+        <br />
+        <strong>Total SHS Revenue:</strong>{" "}
+        {totalShsSales.toFixed(0)} SHS
+        <br />
+        <strong>Total Credit Payments:</strong>{" "}
+        ${totalCreditPayments.toFixed(2)}
+        <hr />
+      </div>
+
+      {filteredSales.map((sale) => (
+        <div key={sale.id} style={{ marginBottom: 12 }}>
+          <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center" }}>
+            <div>
+              {sale.date} ({sale.type === "shs" ? "SHS" : sale.type})
+              {sale.customer && ` — ${getCustomerDisplay(sale.customer)}`}
+            </div>
+
+            <button
+              onClick={() => deleteSale(sale.id)}
+              style={{
+                background: "red",
+                color: "white",
+                border: "none",
+                padding: "4px 8px",
+                cursor: "pointer",
+                borderRadius: 4
+              }}
+            >
+              Delete
+            </button>
+          </div>
+
+          <div style={{ marginLeft: 10 }}>
+            {sale.items.map((item) => (
+              <div key={item.id}>
+                - {item.name} x{item.quantity} = $
+                {(item.price * item.quantity).toFixed(2)}
+              </div>
+            ))}
+          </div>
+
+          <div style={{ marginTop: 4 }}>
+            Revenue: ${sale.total.toFixed(2)} | Profit: $
+            {sale.profit.toFixed(2)}
+          </div>
+          {sale.type === "shs" && sale.shsAmount && (
+            <div>SHS Paid: {sale.shsAmount.toFixed(0)} SHS</div>
+          )}
+        </div>
+      ))}
+
+      <hr style={{ margin: "25px 0" }} />
+
+      <h4>Credit Payments</h4>
+      {filteredPayments.map((payment, idx) => {
+        const display = getCustomerDisplay(payment.phone);
+        return (
+          <div
+            key={`${payment.phone}-${idx}`}
+            style={{ marginBottom: 6 }}
+          >
+            {display} paid $
+            {Number(payment.amount).toFixed(2)}
+          </div>
+        );
+      })}
+    </>
+  );
+}
